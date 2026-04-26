@@ -1,0 +1,385 @@
+// Learning Mesh — Prisma schema
+// Source of truth: PRD - Learning Mesh MVP 1 (Obsidian).
+// Esquema cobre todo o MVP1 (mesmo features fora do core slice atual).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum Role {
+  LEARNER
+  CREATOR
+  ADMIN
+}
+
+enum Difficulty {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+enum Visibility {
+  PRIVATE
+  PUBLIC
+}
+
+enum ModerationStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum LessonStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum QuestionType {
+  MULTIPLE_CHOICE
+  SHORT_ANSWER
+  CODE
+}
+
+enum AiSessionState {
+  GATHERING
+  READY
+  DONE
+}
+
+enum XpEventType {
+  LESSON_COMPLETE
+  QUIZ_PASS
+  STREAK_DAY
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// USERS
+// ─────────────────────────────────────────────────────────────────────────────
+
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  passwordHash  String
+  displayName   String
+  timezone      String   @default("UTC")
+  role          Role     @default(LEARNER)
+  // Cache agregado para evitar somar XPEvent toda hora.
+  // Recalculado quando criamos um XPEvent (em transação).
+  totalXp       Int      @default(0)
+  level         Int      @default(1)
+  mainGoal      String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  trails              LearningTrail[]        @relation("TrailCreator")
+  progress            Progress[]
+  quizAttempts        QuizAttempt[]
+  streaks             Streak[]
+  xpEvents            XPEvent[]
+  aiSessions          AiSession[]
+  notificationPrefs   NotificationPreference?
+  userBadges          UserBadge[]
+  refreshTokens       RefreshToken[]
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([token])
+}
+
+model NotificationPreference {
+  id                          String   @id @default(uuid())
+  userId                      String   @unique
+  user                        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pushEnabled                 Boolean  @default(false)
+  dailyReminderEnabled        Boolean  @default(true)
+  dailyReminderHourLocal      Int      @default(9)  // 0–23
+  streakRiskAlertsEnabled     Boolean  @default(true)
+  unfinishedTrailNudgeEnabled Boolean  @default(true)
+  unfinishedTrailNudgeHour    Int      @default(19)
+  updatedAt                   DateTime @updatedAt
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CONTENT HIERARCHY: Trail → Path → Module → Lesson + Quiz
+// ─────────────────────────────────────────────────────────────────────────────
+
+model LearningTrail {
+  id               String           @id @default(uuid())
+  title            String
+  topic            String
+  description      String?
+  difficulty       Difficulty       @default(BEGINNER)
+  durationHours    Int              @default(1)
+  prerequisites    String[]         @default([])
+  visibility       Visibility       @default(PRIVATE)
+  moderationStatus ModerationStatus @default(DRAFT)
+  createdById      String
+  createdBy        User             @relation("TrailCreator", fields: [createdById], references: [id])
+  // Origem da geração (opcional): qual sessão de IA gerou esta trilha.
+  generatedFromAiSessionId String? @unique
+  generatedFromAiSession   AiSession? @relation("AiSessionTrail", fields: [generatedFromAiSessionId], references: [id])
+
+  paths    Path[]
+  streaks  Streak[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([createdById])
+  @@index([visibility, moderationStatus])
+}
+
+model Path {
+  id          String        @id @default(uuid())
+  trailId     String
+  trail       LearningTrail @relation(fields: [trailId], references: [id], onDelete: Cascade)
+  title       String
+  description String?
+  order       Int
+
+  modules Module[]
+
+  @@unique([trailId, order])
+}
+
+model Module {
+  id          String  @id @default(uuid())
+  pathId      String
+  path        Path    @relation(fields: [pathId], references: [id], onDelete: Cascade)
+  title       String
+  description String?
+  order       Int
+
+  lessons Lesson[]
+  quizzes Quiz[]   @relation("ModuleCheckpointQuiz")
+
+  @@unique([pathId, order])
+}
+
+model Lesson {
+  id        String  @id @default(uuid())
+  moduleId  String
+  module    Module  @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  title     String
+  // Markdown (com code blocks). Por simplicidade, sem versionamento no MVP.
+  content   String  @db.Text
+  order     Int
+
+  progress Progress[]
+  quizzes  Quiz[]     @relation("LessonQuiz")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@unique([moduleId, order])
+}
+
+// Quiz pode ser por-lição (lessonId) OU checkpoint do módulo (moduleId).
+// Exatamente UM dos dois deve estar preenchido — invariante validado em service.
+model Quiz {
+  id           String  @id @default(uuid())
+  title        String
+  isCheckpoint Boolean @default(false)
+  passingScore Int     @default(60) // % mínimo para passar
+
+  lessonId String?
+  lesson   Lesson? @relation("LessonQuiz", fields: [lessonId], references: [id], onDelete: Cascade)
+
+  moduleId String?
+  module   Module? @relation("ModuleCheckpointQuiz", fields: [moduleId], references: [id], onDelete: Cascade)
+
+  questions Question[]
+  attempts  QuizAttempt[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([lessonId])
+  @@index([moduleId])
+}
+
+model Question {
+  id            String       @id @default(uuid())
+  quizId        String
+  quiz          Quiz         @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  type          QuestionType
+  prompt        String       @db.Text
+  // options: JSON array para MULTIPLE_CHOICE; null para SHORT_ANSWER/CODE
+  options       Json?
+  correctAnswer String       @db.Text
+  // INVARIANTE PRD: toda question precisa de explicação.
+  explanation   String       @db.Text
+  order         Int
+
+  @@unique([quizId, order])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PROGRESS, ATTEMPTS, STREAK, XP
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Progress {
+  id              String        @id @default(uuid())
+  userId          String
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lessonId        String
+  lesson          Lesson        @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  status          LessonStatus  @default(NOT_STARTED)
+  timeSpentSeconds Int           @default(0)
+  startedAt       DateTime?
+  completedAt     DateTime?
+  updatedAt       DateTime      @updatedAt
+
+  @@unique([userId, lessonId])
+  @@index([userId, status])
+}
+
+model QuizAttempt {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  quizId      String
+  quiz        Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  // answers: JSON [{ questionId, value, correct }]
+  answers     Json
+  scorePct    Int      // 0–100
+  passed      Boolean
+  startedAt   DateTime @default(now())
+  completedAt DateTime @default(now())
+
+  @@index([userId, quizId])
+}
+
+// Streak é per-trail (PRD): cada trail tem seu próprio contador.
+model Streak {
+  id              String        @id @default(uuid())
+  userId          String
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trailId         String
+  trail           LearningTrail @relation(fields: [trailId], references: [id], onDelete: Cascade)
+  currentDays     Int           @default(0)
+  longestDays     Int           @default(0)
+  lastActivityAt  DateTime?
+  recoveriesUsed  Int           @default(0)
+  updatedAt       DateTime      @updatedAt
+
+  @@unique([userId, trailId])
+}
+
+model XPEvent {
+  id        String       @id @default(uuid())
+  userId    String
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      XpEventType
+  amount    Int
+  // Referência opcional ao recurso que gerou o XP (lessonId/quizId/streakId)
+  sourceId  String?
+  createdAt DateTime     @default(now())
+
+  @@index([userId, createdAt])
+  // Anti-gaming: 1 evento por (userId, type, sourceId, dia) é validado em service
+  // via where + uniqueness check; manter `(userId, type, sourceId)` indexado.
+  @@index([userId, type, sourceId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AI CHAT SESSIONS (estilo GinDeck: gathering → ready → done)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model AiSession {
+  id        String         @id @default(uuid())
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  state     AiSessionState @default(GATHERING)
+  // messages: JSON [{ role, content }] — inclui o system prompt.
+  messages  Json
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  trail LearningTrail? @relation("AiSessionTrail")
+
+  @@index([userId, createdAt])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BADGES (gamificação)
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum BadgeType {
+  STREAK_7_DAYS    // 7-day streak
+  POWER_LEARNER    // 3 lessons in 1 day
+  QUIZ_MASTER     // 95%+ accuracy on 5 consecutive quizzes
+}
+
+model Badge {
+  id          String    @id @default(uuid())
+  type        BadgeType @unique
+  name        String
+  description String
+  icon        String    // emoji ou referência
+  userBadges  UserBadge[]
+}
+
+model UserBadge {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  badgeType BadgeType
+  badge     Badge    @relation(fields: [badgeType], references: [type])
+  earnedAt   DateTime @default(now())
+
+  @@unique([userId, badgeType])
+  @@index([userId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ANALYTICS (event tracking para métricas)
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum AnalyticsEventType {
+  USER_CREATED
+  TRAIL_GENERATED
+  TRAIL_APPROVED
+  LESSON_STARTED
+  LESSON_COMPLETED
+  QUIZ_STARTED
+  QUIZ_PASSED
+  QUIZ_FAILED
+  XP_EARNED
+  STREAK_MAINTAINED
+  STREAK_LOST
+  BADGE_UNLOCKED
+  NOTIFICATION_SENT
+  NOTIFICATION_OPENED
+  PUSH_OPTED_IN
+}
+
+model AnalyticsEvent {
+  id          String              @id @default(uuid())
+  userId     String?
+  eventType  AnalyticsEventType
+  trailId    String?
+  sourceId   String?             // lessonId, quizId, etc.
+  metadata  Json?
+  timestamp DateTime          @default(now())
+
+  @@index([eventType, timestamp])
+  @@index([userId, timestamp])
+}
