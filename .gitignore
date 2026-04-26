@@ -2,6 +2,10 @@
 .claude/
 .opencode/
 
+# AI Documents
+CLAUDE.md
+FIGMA_UI_SPEC.md
+
 # Dependencies
 node_modules/
 .pnp
