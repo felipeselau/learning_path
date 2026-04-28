@@ -15,7 +15,16 @@ export class LessonsService {
       include: {
         module: { include: { path: { select: { trailId: true } } } },
         progress: { where: { userId } },
-        quizzes: { include: { questions: { orderBy: { order: 'asc' } } } },
+        quizzes: {
+          include: {
+            questions: { orderBy: { order: 'asc' } },
+            attempts: {
+              where: { userId },
+              select: { passed: true, scorePct: true },
+              take: 1,
+            },
+          },
+        },
       },
     });
     if (!lesson) throw new NotFoundException('Lesson not found');
