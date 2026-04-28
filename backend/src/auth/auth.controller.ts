@@ -12,12 +12,14 @@ export class AuthController {
 
   @Post('register')
   register(@Body() dto: RegisterDto) {
+    console.log('[Register] dto:', dto);
     return this.auth.register(dto);
   }
 
   @Post('login')
   @HttpCode(200)
   login(@Body() dto: LoginDto) {
+    console.log('[Login] dto:', dto);
     return this.auth.login(dto);
   }
 

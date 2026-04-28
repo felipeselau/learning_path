@@ -14,6 +14,7 @@ async function bootstrap() {
     new ValidationPipe({
       whitelist: false,
       transform: true,
+      transformOptions: { enableImplicitConversion: true },
     }),
   );
   app.useGlobalFilters(new GlobalExceptionFilter());

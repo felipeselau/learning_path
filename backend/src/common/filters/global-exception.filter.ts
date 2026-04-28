@@ -27,6 +27,13 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         ? exception.getResponse()
         : 'Internal server error';
 
+    if (
+      exception instanceof HttpException &&
+      exception.getStatus() === HttpStatus.BAD_REQUEST
+    ) {
+      console.log('[Validation Error] details:', exception.getResponse());
+    }
+
     this.logger.error(
       `${req.method} ${req.url} - ${status}`,
       exception instanceof Error ? exception.stack : undefined,
