@@ -51,4 +51,18 @@ export class TrailsService {
     }
     return trail;
   }
+
+  async delete(userId: string, trailId: string) {
+    const trail = await this.prisma.learningTrail.findUnique({
+      where: { id: trailId },
+      select: { createdById: true },
+    });
+    if (!trail) throw new NotFoundException('Trail not found');
+    if (trail.createdById !== userId) throw new ForbiddenException('Not your trail');
+
+    await this.prisma.$transaction([
+      this.prisma.streak.deleteMany({ where: { trailId } }),
+      this.prisma.learningTrail.delete({ where: { id: trailId } }),
+    ]);
+  }
 }
