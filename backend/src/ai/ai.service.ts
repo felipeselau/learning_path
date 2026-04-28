@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { GroqService, ChatMessage } from './groq.service';
+import { DocsService } from './docs.service';
 import { AiTrailOutput } from './types';
 import {
   TRAIL_GATHERING_PROMPT,
@@ -12,6 +13,7 @@ export class AiService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly groq: GroqService,
+    private readonly docs: DocsService,
   ) {}
 
   async createSession(userId: string) {
@@ -63,7 +65,7 @@ export class AiService {
     };
   }
 
-  async generateTrail(userId: string, sessionId: string, retries = 0): Promise<{ trailId: string }> {
+  async generateTrail(userId: string, sessionId: string): Promise<{ trailId: string }> {
     const session = await this.getSession(userId, sessionId);
     if (session.state !== 'READY') {
       throw new Error('Session not ready for generation');
@@ -72,39 +74,63 @@ export class AiService {
     const existingMessages: ChatMessage[] = typeof session.messages === 'string'
       ? JSON.parse(session.messages)
       : [];
-    
-    const trailMessages = existingMessages.filter(m => {
-      if (m.role === 'system') return false;
-      if (m.role === 'assistant' && m.content.startsWith('[READY]')) return false;
-      return true;
-    });
-    
+
+    const readyMsg = existingMessages.find(
+      m => m.role === 'assistant' && m.content.includes('[READY]'),
+    );
+    const { topic, level, hours, focus } = this.parseReadyReply(readyMsg?.content ?? '');
+
+    const docContext = await this.docs.fetchDocs(topic, focus);
+
+    const focusLine = focus
+      ? `\nFoco declarado pelo usuário: ${focus}.\nIMPORTANTE: NÃO crie lições introdutórias sobre o que o usuário já sabe — vá direto ao conteúdo avançado indicado no foco.`
+      : '';
+    const userInstruction = `Gere uma trilha sobre "${topic}", nível ${level}, duração ${hours} horas.${focusLine}`;
+
     const messages: ChatMessage[] = [
-      {
-        role: 'system',
-        content: TRAIL_GENERATION_PROMPT,
-      },
-      ...trailMessages,
+      { role: 'system', content: TRAIL_GENERATION_PROMPT },
+      ...(docContext ? [{
+        role: 'user' as const,
+        content: `Documentação oficial de referência para "${topic}" (use como base para exemplos e conteúdo das lições):\n\n${docContext}`,
+      }] : []),
+      { role: 'user', content: userInstruction },
     ];
 
-    const raw = await this.groq.chat(messages, { temperature: 0.7, maxTokens: 4000 });
+    const trailId = await this.attemptGenerate(userId, sessionId, messages, 0);
+    return { trailId };
+  }
+
+  private async attemptGenerate(
+    userId: string,
+    sessionId: string,
+    messages: ChatMessage[],
+    retries: number,
+  ): Promise<string> {
+    const raw = await this.groq.chat(messages, { temperature: 0.7, maxTokens: 6000 });
 
     let trailOutput: AiTrailOutput;
     try {
       const json = GroqService.extractJson(raw);
       trailOutput = JSON.parse(json);
     } catch {
+      if (retries < 2) {
+        return this.attemptGenerate(userId, sessionId, [
+          ...messages,
+          { role: 'assistant', content: raw },
+          { role: 'user', content: 'Resposta inválida: não é JSON válido. Gere o JSON novamente.' },
+        ], retries + 1);
+      }
       throw new Error('Invalid JSON from AI');
     }
 
     const validationError = this.validateTrail(trailOutput);
     if (validationError) {
       if (retries < 2) {
-        messages.push(
+        return this.attemptGenerate(userId, sessionId, [
+          ...messages,
           { role: 'assistant', content: raw },
           { role: 'user', content: `Sua resposta anterior não seguiu as regras. Corrija: ${validationError}. Gere o JSON novamente.` },
-        );
-        return this.generateTrail(userId, sessionId, retries + 1);
+        ], retries + 1);
       }
       throw new Error('Trail generation failed: ' + validationError);
     }
@@ -116,7 +142,7 @@ export class AiService {
       data: { state: 'DONE' },
     });
 
-    return { trailId: trail.id };
+    return trail.id;
   }
 
   private parseReadyReply(content: string): { topic: string; level: string; hours: number; focus: string } {
@@ -141,8 +167,8 @@ export class AiService {
         return 'Each path must have at least 2 modules';
       }
       for (const mod of path.modules) {
-        if (!mod.lessons || mod.lessons.length < 3) {
-          return 'Each module must have at least 3 lessons';
+        if (!mod.lessons || mod.lessons.length < 4) {
+          return 'Each module must have at least 4 lessons';
         }
         for (const lesson of mod.lessons) {
           if (!lesson.quiz) {

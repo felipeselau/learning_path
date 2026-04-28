@@ -39,9 +39,9 @@ export class GroqService {
 
     if (!res.ok) {
       const body = await res.text();
-      throw new ServiceUnavailableException(
-        `Groq error ${res.status}: ${body}`,
-      );
+      const detail = `Groq ${res.status} (${this.model}): ${body}`;
+      console.error('[GroqService]', detail);
+      throw new ServiceUnavailableException(detail);
     }
 
     const data = (await res.json()) as {
@@ -62,6 +62,6 @@ export class GroqService {
   }
 
   static isReady(content: string): boolean {
-    return content.trim().startsWith('[READY]');
+    return content.includes('[READY]');
   }
 }

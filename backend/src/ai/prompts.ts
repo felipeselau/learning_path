@@ -13,9 +13,10 @@ Faça UMA pergunta por vez para coletar:
 3. Tempo disponível por dia / duração desejada
 4. Foco específico ou aplicação prática (opcional)
 
-Quando tiver tema + nível + duração, responda EXATAMENTE com a seguinte linha (e nada mais):
-[READY] tema="X" nivel="iniciante|intermediario|avancado" duracao_horas=N foco="opcional"
+Quando tiver tema + nível + duração, sua resposta DEVE ser SOMENTE a linha abaixo, sem nenhum texto antes ou depois:
+[READY] topic="X" level="beginner|intermediate|advanced" hours=N focus="opcional"
 
+Não resuma, não confirme, não explique — apenas emita a linha [READY] e pare.
 Seja amigável, direto e fale em português. Não explique a estrutura — só pergunte.`;
 
 export const TRAIL_GENERATION_PROMPT = `Com base na conversa anterior, gere uma trilha de aprendizado completa.
@@ -41,7 +42,7 @@ Schema obrigatório:
           "lessons": [
             {
               "title": "título da lição",
-              "content": "conteúdo em markdown (200–500 palavras), com exemplos e quando útil blocos de código \`\`\`",
+              "content": "conteúdo em markdown estruturado (200–400 palavras). Use ## para seções (ex: ## O que é, ## Como funciona, ## Exemplo prático). Inclua blocos de código \`\`\` com exemplos reais baseados na documentação fornecida quando aplicável. Seja direto e focado — cada lição cobre UM conceito específico.",
               "quiz": {
                 "title": "Quiz da lição",
                 "passingScore": 60,
@@ -72,10 +73,17 @@ Schema obrigatório:
                 "questions": [
                   {
                     "type": "MULTIPLE_CHOICE",
-                    "prompt": "pergunta",
+                    "prompt": "pergunta 1",
                     "options": ["A", "B", "C", "D"],
                     "correctAnswer": "A",
-                    "explanation": "..."
+                    "explanation": "A resposta é A porque..."
+                  },
+                  {
+                    "type": "MULTIPLE_CHOICE",
+                    "prompt": "pergunta 2",
+                    "options": ["X", "Y", "Z", "W"],
+                    "correctAnswer": "Z",
+                    "explanation": "A resposta é Z porque..."
                   }
                 ]
               }
@@ -88,8 +96,9 @@ Schema obrigatório:
 }
 
 REGRAS DURAS (a IA DEVE seguir ou o JSON será rejeitado):
-1. pelo menos 1 path, 2 módulos por path, 3 lições por módulo.
-2. TODA lição DEVE ter um quiz com pelo menos 2 questions.
+1. pelo menos 1 path, 2 módulos por path, 4 lições por módulo (preferencialmente 5–6 lições curtas e focadas).
+2. Se documentação foi fornecida, baseie os títulos e exemplos de código nela.
+3. TODA lição DEVE ter um quiz com pelo menos 2 questions.
 3. toda question DEVE ter "explanation" não vazio (POR QUE a resposta correta é correta).
 4. correctAnswer em MULTIPLE_CHOICE DEVE ser exatamente uma das strings em options.
 5. responda em português brasileiro.
